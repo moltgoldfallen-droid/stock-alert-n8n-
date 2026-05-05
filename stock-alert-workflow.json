@@ -1,0 +1,395 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/30 21-23,0-4 * * 1-5"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [-272, -96],
+      "id": "a531c0da-393f-475b-8d68-a5a5bc2e7999",
+      "name": "Schedule Trigger (Mon-Fri Business Days)"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEETS_URL",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "YOUR_HALT_STATUS_SHEET_GID",
+          "mode": "list",
+          "cachedResultName": "halt_status"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [-48, -96],
+      "id": "0c7b2847-4312-4259-a016-8bb647dbb3b9",
+      "name": "Read Halt Status"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if workflow should be halted for today\nconst items = $input.all();\nconst today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD\n\nif (items.length === 0) {\n  console.log('No halt status found, proceeding...');\n  return [{ json: { shouldContinue: true } }];\n}\n\n// Get the LAST row (most recent halt entry)\nconst haltStatus = items[items.length - 1].json;\nconst haltDate = haltStatus.halt_date;\nconst isHalted = haltStatus.is_halted?.toString().toUpperCase() === 'TRUE';\n\nconsole.log(`Today: ${today}`);\nconsole.log(`Halt Date: ${haltDate}`);\nconsole.log(`Is Halted: ${isHalted}`);\nconsole.log(`Total halt records: ${items.length}`);\n\n// Check if halted for today\nif (isHalted && haltDate === today) {\n  console.log(`⛔ Workflow halted for today: ${today}`);\n  return [];\n}\n\n// If halt date is from a previous day, we can proceed (auto-resume)\nif (haltDate && haltDate < today) {\n  console.log(`Previous halt detected (${haltDate}), auto-resuming for ${today}`);\n}\n\nconsole.log('✅ Workflow active, proceeding with checks...');\nreturn [{ json: { shouldContinue: true } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [176, -96],
+      "id": "42b0afe7-8b06-47b6-9934-fc869ad3302b",
+      "name": "Check Halt Status"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Trigger a refresh by creating a timestamp\nconst timestamp = new Date().toISOString();\n\nconsole.log('Initiating Google Sheets refresh at:', timestamp);\n\nreturn [{\n  json: {\n    refresh_trigger: timestamp,\n    message: 'Triggering sheet refresh - waiting 10 seconds for GOOGLEFINANCE formulas to update'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, -96],
+      "id": "a0bd4b65-bd86-4587-a620-9c6b4d16fba9",
+      "name": "Trigger Refresh"
+    },
+    {
+      "parameters": {
+        "amount": 10
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [624, -96],
+      "id": "ef5c0e85-e465-469f-b765-c2ee76ee6d81",
+      "name": "Wait 10s for Refresh",
+      "webhookId": "d1e2f3a4-b5c6-7d8e-9f0a-1b2c3d4e5f6a"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEETS_URL",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "YOUR_WATCHLIST_SHEET_GID",
+          "mode": "list",
+          "cachedResultName": "watchlist"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [848, -96],
+      "id": "2f931fdf-8755-4409-a102-650ab3551eab",
+      "name": "Get All Rows"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter stocks with priority logic:\n// 1st priority: change_perc < -10% (critical alerts)\n// 2nd priority: change_perc < -5% (warning alerts)\n// Once a stock matches -10%, skip the -5% check\n\nconst items = $input.all();\n\nconst criticalAlerts = []; // < -10%\nconst warningAlerts = [];  // < -5% but >= -10%\n\nif (items.length > 0) {\n  console.log('=== FILTERING STOCKS ===');\n  \n  items.forEach(item => {\n    let changePerc = item.json.change_perc;\n    \n    // Convert to number if string\n    if (typeof changePerc === 'string') {\n      changePerc = changePerc.replace('%', '').trim();\n    }\n    \n    const numValue = parseFloat(changePerc);\n    \n    if (isNaN(numValue)) {\n      console.log(`Skipping ${item.json.name}: invalid number`);\n      return;\n    }\n    \n    // Check priority 1: < -10%\n    if (numValue < -0.10) {\n      criticalAlerts.push({\n        ...item.json,\n        alert_type: 'CRITICAL',\n        change_perc_value: numValue\n      });\n      console.log(`🚨 CRITICAL: ${item.json.name} at ${(numValue * 100).toFixed(2)}%`);\n    }\n    // Check priority 2: < -5% (only if not already in critical)\n    else if (numValue < -0.05) {\n      warningAlerts.push({\n        ...item.json,\n        alert_type: 'WARNING',\n        change_perc_value: numValue\n      });\n      console.log(`⚠️  WARNING: ${item.json.name} at ${(numValue * 100).toFixed(2)}%`);\n    }\n  });\n  \n  console.log(`Found ${criticalAlerts.length} critical alerts (>10% drop)`);\n  console.log(`Found ${warningAlerts.length} warning alerts (>5% drop)`);\n}\n\n// Combine both alert types\nconst allAlerts = {\n  critical: criticalAlerts,\n  warning: warningAlerts,\n  totalCount: criticalAlerts.length + warningAlerts.length\n};\n\nreturn [{ json: allAlerts }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1072, -96],
+      "id": "cafb17ba-25a0-4a13-b6bc-40b5c182e424",
+      "name": "Filter by Priority"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "has-alerts-condition",
+              "leftValue": "={{ $json.totalCount }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1296, -96],
+      "id": "b103cad9-e1b1-4427-aca5-f9883e9226ff",
+      "name": "Check If Any Alerts"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format consolidated message for Telegram with priority sections\nconst data = $input.first().json;\nconst criticalAlerts = data.critical || [];\nconst warningAlerts = data.warning || [];\n\nlet message = '📊 *Stock Alert Summary*\\n';\nmessage += `_${new Date().toLocaleString('en-SG', { timeZone: 'Asia/Singapore' })}_\\n\\n`;\n\n// Critical Alerts Section (> 10% drop)\nif (criticalAlerts.length > 0) {\n  message += '🚨 *CRITICAL ALERTS (>10% Drop)*\\n';\n  message += '━━━━━━━━━━━━━━━━━━━━\\n';\n  \n  criticalAlerts.forEach((stock, index) => {\n    const changePerc = (stock.change_perc_value * 100).toFixed(2);\n    message += `${index + 1}. *${stock.name}*\\n`;\n    message += `   📉 Change: *${changePerc}%*\\n`;\n    message += `   💰 Current: $${stock.current_price}\\n`;\n    message += `   📊 Avg: $${stock.ag_price}\\n\\n`;\n  });\n}\n\n// Warning Alerts Section (5-10% drop)\nif (warningAlerts.length > 0) {\n  if (criticalAlerts.length > 0) {\n    message += '\\n';\n  }\n  message += '⚠️  *WARNING ALERTS (5-10% Drop)*\\n';\n  message += '━━━━━━━━━━━━━━━━━━━━\\n';\n  \n  warningAlerts.forEach((stock, index) => {\n    const changePerc = (stock.change_perc_value * 100).toFixed(2);\n    message += `${index + 1}. *${stock.name}*\\n`;\n    message += `   📉 Change: ${changePerc}%\\n`;\n    message += `   💰 Current: $${stock.current_price}\\n`;\n    message += `   📊 Avg: $${stock.ag_price}\\n\\n`;\n  });\n}\n\n// Summary footer\nmessage += '━━━━━━━━━━━━━━━━━━━━\\n';\nmessage += `📈 Total: ${data.totalCount} alerts\\n`;\nmessage += `🚨 Critical: ${criticalAlerts.length} | ⚠️  Warning: ${warningAlerts.length}\\n\\n`;\nmessage += '_Reply \"Y\" to stop alerts for today_';\n\nreturn [{ \n  json: { \n    message: message,\n    chatId: 'YOUR_TELEGRAM_CHAT_ID',\n    criticalCount: criticalAlerts.length,\n    warningCount: warningAlerts.length\n  } \n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1520, -96],
+      "id": "0d0db293-280a-4418-91fe-7f7245b476bb",
+      "name": "Format Consolidated Message"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1744, -96],
+      "id": "0ad4f061-b6b0-4011-8e81-c4cfd3f4459b",
+      "name": "Send Telegram Alert"
+    },
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [-272, 128],
+      "id": "9a06b1b0-24fa-4a91-9046-51b488ab89ea",
+      "name": "Telegram Trigger (Halt Command)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if user sent \"y\" or \"Y\" to halt alerts\nconst message = $input.first().json.message;\nconst messageText = message?.text?.trim();\n\nconsole.log(`Received Telegram message: \"${messageText}\" from chat ID: ${message.chat.id}`);\n\n// Accept both 'y' and 'Y' (case insensitive)\nif (messageText?.toLowerCase() === 'y') {\n  const today = new Date().toISOString().split('T')[0];\n  const timestamp = new Date().toISOString();\n  \n  console.log(`✅ Halt command confirmed (user typed: \"${messageText}\"). Stopping alerts for today: ${today}`);\n  \n  return [{\n    json: {\n      action: 'halt',\n      halt_date: today,\n      is_halted: 'TRUE',\n      halted_at: timestamp,\n      chatId: message.chat.id,\n      confirmed: true,\n      userInput: messageText\n    }\n  }];\n}\n\nconsole.log(`❌ Not a halt command. Received: \"${messageText}\" - Expected: \"y\" or \"Y\"`);\nreturn [];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-48, 128],
+      "id": "0494c848-8093-45d6-a91e-be72f754b3f7",
+      "name": "Process Halt Command"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEETS_URL",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "YOUR_HALT_STATUS_SHEET_GID",
+          "mode": "list",
+          "cachedResultName": "halt_status"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "halt_date": "={{ $json.halt_date }}",
+            "is_halted": "={{ $json.is_halted }}",
+            "halted_at": "={{ $json.halted_at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "halt_date",
+              "displayName": "halt_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "is_halted",
+              "displayName": "is_halted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "halted_at",
+              "displayName": "halted_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [176, 128],
+      "id": "d61758fe-6c54-4030-8997-2918004007ac",
+      "name": "Store Halt in Sheet"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Process Halt Command').first().json.chatId }}",
+        "text": "✅ *Alerts Halted*\n\nStock alerts have been stopped for today.\n\n📅 Alerts will automatically resume:\n• Tomorrow (if weekday)\n• Next Monday (if weekend)\n\n⏰ _Monitoring: Mon-Fri, 9:30 PM - 4:00 AM SGT_",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "Markdown"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [400, 128],
+      "id": "527ce1df-ff03-4da1-aed6-87ed7dd466ae",
+      "name": "Send Halt Confirmation"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (Mon-Fri Business Days)": {
+      "main": [
+        [
+          {
+            "node": "Read Halt Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Halt Status": {
+      "main": [
+        [
+          {
+            "node": "Check Halt Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Halt Status": {
+      "main": [
+        [
+          {
+            "node": "Trigger Refresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Refresh": {
+      "main": [
+        [
+          {
+            "node": "Wait 10s for Refresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 10s for Refresh": {
+      "main": [
+        [
+          {
+            "node": "Get All Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All Rows": {
+      "main": [
+        [
+          {
+            "node": "Filter by Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter by Priority": {
+      "main": [
+        [
+          {
+            "node": "Check If Any Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check If Any Alerts": {
+      "main": [
+        [
+          {
+            "node": "Format Consolidated Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Consolidated Message": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger (Halt Command)": {
+      "main": [
+        [
+          {
+            "node": "Process Halt Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Halt Command": {
+      "main": [
+        [
+          {
+            "node": "Store Halt in Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Halt in Sheet": {
+      "main": [
+        [
+          {
+            "node": "Send Halt Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}
